@@ -11,6 +11,7 @@ plans.py — 내 일정·마감 (DESIGN §28). 표 이름은 plans — events �
 """
 import datetime
 import json
+import logging
 import os
 import re
 import shutil
@@ -32,6 +33,9 @@ ASYNC = True                 # 테스트에서 False 로 두면 같은 스레드
 parser = None                # 테스트 주입: parser(text, today) -> dict
 looker = None                # 테스트 주입: looker(query, today) -> dict
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# §63 0 아닌 종료의 출력에 이런 낱말이 있으면 로그인이 끊긴 것으로 본다
+_AUTH_RE = re.compile(r"authenticat|auth login|log ?in|oauth|api key|credential|unauthori[sz]ed|\b401\b", re.I)
+log = logging.getLogger("MAENG_worklog.server.claude")   # server.log 로 간다(부모 로거의 처리기)
 _WD = "월화수목금토일"
 
 
@@ -72,10 +76,17 @@ def _no_window():
     return kw
 
 
-def run_claude(prompt, timeout, tools=None, max_turns=None):
-    """claude -p 를 창 없이 돌려 표준 출력 글을 돌려준다. claude 가 없거나 실패하면 None. (§51 inbox.py 도 쓴다)"""
+def _why(why, reason, msg=""):
+    if isinstance(why, dict):
+        why["reason"], why["msg"] = reason, msg
+
+
+def run_claude(prompt, timeout, tools=None, max_turns=None, why=None):
+    """claude -p 를 창 없이 돌려 표준 출력 글을 돌려준다. claude 가 없거나 실패하면 None. (§51 inbox.py 도 쓴다)
+    §63 why 사전을 주면 실패 까닭을 적는다: missing · timeout · auth · error. 돌려주는 값은 전과 같다."""
     exe = _find_claude()
     if not exe:
+        _why(why, "missing")
         return None
     args = [exe, "-p", "--model", CLAUDE_MODEL, "--output-format", "text"]
     if tools:
@@ -84,9 +95,21 @@ def run_claude(prompt, timeout, tools=None, max_turns=None):
         args += ["--max-turns", str(max_turns)]
     try:
         r = subprocess.run(args, input=prompt.encode("utf-8"), capture_output=True, timeout=timeout, **_no_window())
-        return r.stdout.decode("utf-8", "replace")
-    except Exception:
+    except subprocess.TimeoutExpired:
+        _why(why, "timeout")
+        log.warning("claude -p 시간 초과(%d초)", timeout)
         return None
+    except Exception as e:
+        _why(why, "error", str(e)[:200])
+        log.warning("claude -p 실행 실패: %s", str(e)[:200])
+        return None
+    out = r.stdout.decode("utf-8", "replace")
+    if r.returncode != 0:
+        said = (out.strip() or (r.stderr or b"").decode("utf-8", "replace").strip())
+        first = (said.splitlines() or [""])[0][:200]           # 출력 첫 줄만 — 프롬프트는 적지 않는다
+        _why(why, "auth" if _AUTH_RE.search(said[:500]) else "error", first)
+        log.warning("claude -p 실패(종료 코드 %s): %s", r.returncode, first)
+    return out
 
 
 def _claude_json(prompt, timeout, tools=None, max_turns=None):

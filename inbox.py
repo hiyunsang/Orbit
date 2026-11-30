@@ -40,6 +40,14 @@ classifier = None           # 테스트 주입: classifier(text, today, ctx_line
 _REF_RE = re.compile(r"^[tpk][1-9]\d{0,9}$")
 _TIME_RE = re.compile(r"^\d{2}:\d{2}$")
 # claude 가 없을 때만 쓰는 옛 갈림(§28 의 프론트 정규식과 같다): 날짜 낱말이 있으면 일정, 아니면 할 일
+# §63 나눈 것 없이 할 일 하나로 남길 때 비서의 말 자리에 적는 까닭(끝이 마침표 — §57 답 칸이 뜨지 않게)
+FAIL_SAY = {
+    "auth": "Claude 로그인이 끊겨 나누지 못했어요 — 이 PC 에서 claude auth login 을 한 번 하면 다시 나눠요.",
+    "timeout": "Claude 가 제때 답하지 않아 나누지 못했어요.",
+    "error": "Claude 를 부르지 못해 나누지 못했어요.",
+    "missing": "Claude 를 부르지 못해 나누지 못했어요.",
+    "parse": "Claude 의 답을 읽지 못해 나누지 못했어요.",
+}
 NEEDS_PARSE = re.compile(r"\d|오늘|내일|모레|다음|이번|요일|매주|마감|제출|접수|신청|학회|수업|회의|발표|실습|까지")
 
 
@@ -231,10 +239,14 @@ def extract_json(out):
     return best
 
 
-def classify(text, today, ctx, hist=None, target=None):
+def classify(text, today, ctx, hist=None, target=None, why=None):
     if classifier is not None:
         return classifier(text, today, ctx, hist)
-    return extract_json(plans.run_claude(prompt(text, today, ctx, hist, target=target), CLASSIFY_TIMEOUT))
+    out = plans.run_claude(prompt(text, today, ctx, hist, target=target), CLASSIFY_TIMEOUT, why=why)
+    p = extract_json(out)
+    if p is None and out and isinstance(why, dict) and not why.get("reason"):
+        why["reason"] = "parse"                                  # §63 답은 왔는데 {"items": …} 가 없다
+    return p
 
 
 def reply_of(p):
@@ -321,13 +333,14 @@ def process(iid, cfg=None, conn=None):
         if row is None or row["status"] != "parsing":
             return
         today = common.today_str(cfg, now=row["created_ts"])        # §52.4 적은 때의 '오늘'(다시 나눠도 그때의 '내일')
+        why = {}
         try:
             p = classify(row["text"], today, context_lines(conn, today), history(conn, iid),
-                         target=row["day"] if row["day"] and row["day"] > today else None)
+                         target=row["day"] if row["day"] and row["day"] > today else None, why=why)
             items, reply = normalize(p), reply_of(p)
         except Exception:
             items, reply = [], ""
-        for eid, title, it in apply(conn, iid, items, today, reply):
+        for eid, title, it in apply(conn, iid, items, today, reply, fail_say=FAIL_SAY.get(why.get("reason"), "")):
             plans.fill_safe(conn, eid, title, {"title": title, "kind": it["type"], "day": None, "time": it["time"],
                                                "repeat": it["repeat"], "needs_lookup": True,
                                                "lookup_query": it["lookup_query"]}, today)
@@ -342,9 +355,10 @@ def _claim(conn, iid):
     return cur.rowcount == 1
 
 
-def apply(conn, iid, items, today, reply=""):
+def apply(conn, iid, items, today, reply="", fail_say=""):
     """나눈 항목을 제자리에 넣는다(한 번에 커밋). 나눈 것이 없거나 넣다가 실패하면 글 전체를 할 일 하나로.
-    웹에서 날짜를 찾아야 하는 plans 행은 [(id, 제목, 항목)] 로 돌려준다 — 부르는 쪽이 커밋 뒤에 찾는다."""
+    웹에서 날짜를 찾아야 하는 plans 행은 [(id, 제목, 항목)] 로 돌려준다 — 부르는 쪽이 커밋 뒤에 찾는다.
+    §63 fail_say: 나눈 것이 없을 때 비서의 말 자리에 적을 까닭(claude 가 왜 못 나눴는지)."""
     if not _claim(conn, iid):
         return []
     row = conn.execute("SELECT * FROM inbox WHERE id=?", (iid,)).fetchone()
@@ -359,7 +373,7 @@ def apply(conn, iid, items, today, reply=""):
                 lookups.append(lk)
     except Exception:
         conn.rollback()
-        status, lookups, reply = "failed", [], ""
+        status, lookups, reply = "failed", [], (fail_say if not items else "")
         tid = _add_todo(conn, re.sub(r"\s+", " ", row["text"])[:300], row["day"])
         result = [{"act": "add", "ref": "t%d" % tid, "type": "task", "title": re.sub(r"\s+", " ", row["text"])[:300]}]
     conn.execute("UPDATE inbox SET status=?, result=?, updated_ts=? WHERE id=?",

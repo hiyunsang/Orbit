@@ -233,6 +233,48 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(texts, ["빈 답", "이상한 답", "터짐"])
         self.assertEqual(set(x["status"] for x in self.recent()), {"failed"})
 
+    def test_failure_reason_63(self):
+        # §63 claude 가 못 나눈 까닭을 비서의 말 자리에 — 글은 여전히 할 일 하나로
+        import subprocess
+        inbox.classifier = None
+        plans._find_claude = lambda: "claude"
+        answers = [
+            (1, "Failed to authenticate: this login reached its time limit and cannot be renewed. "
+                "Run `claude auth login` to sign in again"),
+            "timeout",
+            (0, "잘 모르겠어요"),
+            (2, "Error: something broke"),
+        ]
+        seen = []
+
+        def fake_run(args, input=None, **kw):
+            seen.append(input.decode("utf-8"))
+            a = answers.pop(0)
+            if a == "timeout":
+                raise subprocess.TimeoutExpired(args, 1)
+            return subprocess.CompletedProcess(args, a[0], a[1].encode("utf-8"), b"")
+        saved_run = plans.subprocess.run
+        plans.subprocess.run = fake_run
+        try:
+            with self.assertLogs("MAENG_worklog.server.claude", "WARNING") as logs:
+                for t in ("시험 12/18 기말", "느린 글", "엉뚱한 답", "터진 글"):
+                    server.api_inbox_add(self.conn, {}, {"text": t, "day": TODAY})
+        finally:
+            plans.subprocess.run = saved_run
+        self.assertEqual(len(seen), 4)
+        rec = dict((x["text"], x) for x in self.recent())
+        self.assertEqual(set(x["status"] for x in rec.values()), {"failed"})
+        self.assertIn("claude auth login", rec["시험 12/18 기말"]["reply"])
+        self.assertIn("제때", rec["느린 글"]["reply"])
+        self.assertIn("읽지 못해", rec["엉뚱한 답"]["reply"])
+        self.assertIn("부르지 못해", rec["터진 글"]["reply"])
+        for x in rec.values():
+            self.assertFalse(x["reply"].rstrip().endswith(("?", "？")), "물음이 아니다 — §57 답 칸이 뜨지 않게")
+        self.assertEqual(sorted(x["text"] for x in self.todos()), sorted(rec), "적은 글은 할 일로 남는다")
+        out = "\n".join(logs.output)
+        self.assertIn("Failed to authenticate", out)
+        self.assertNotIn("시험 12/18", out, "서버 기록에 적은 글(프롬프트)은 남기지 않는다")
+
     def test_stale_parsing_is_rescued(self):
         now = time.time()
         self.conn.execute("INSERT INTO inbox(text, day, status, created_ts, updated_ts) VALUES(?,?,?,?,?)",
