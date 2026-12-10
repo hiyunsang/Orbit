@@ -297,6 +297,29 @@ CREATE TABLE IF NOT EXISTS todo_due(
     todo_id INTEGER PRIMARY KEY,
     due TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mail_seen(
+    box TEXT NOT NULL,
+    uidvalidity INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    msgid TEXT,
+    sender TEXT,
+    subject TEXT,
+    sent_ts REAL,
+    body TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    inbox_id INTEGER,
+    seen_ts REAL NOT NULL,
+    PRIMARY KEY(box, uidvalidity, uid)
+);
+CREATE TABLE IF NOT EXISTS inbox_source(
+    inbox_id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    detail TEXT
+);
+CREATE TABLE IF NOT EXISTS mail_state(
+    k TEXT PRIMARY KEY,
+    v TEXT
+);
 """
 
 

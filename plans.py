@@ -81,7 +81,7 @@ def _why(why, reason, msg=""):
         why["reason"], why["msg"] = reason, msg
 
 
-def run_claude(prompt, timeout, tools=None, max_turns=None, why=None):
+def run_claude(prompt, timeout, tools=None, max_turns=None, why=None, no_tools=False):
     """claude -p 를 창 없이 돌려 표준 출력 글을 돌려준다. claude 가 없거나 실패하면 None. (§51 inbox.py 도 쓴다)
     §63 why 사전을 주면 실패 까닭을 적는다: missing · timeout · auth · error. 돌려주는 값은 전과 같다."""
     exe = _find_claude()
@@ -91,6 +91,8 @@ def run_claude(prompt, timeout, tools=None, max_turns=None, why=None):
     args = [exe, "-p", "--model", CLAUDE_MODEL, "--output-format", "text"]
     if tools:
         args += ["--allowedTools"] + list(tools)
+    elif no_tools:                                              # §64 메일처럼 남이 쓴 글을 줄 때 — 도구를 하나도 주지 않는다
+        args += ["--tools", ""]
     if max_turns:
         args += ["--max-turns", str(max_turns)]
     try:

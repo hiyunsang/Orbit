@@ -79,6 +79,13 @@ except Exception as _e:  # 공지 모듈이 깨져도 출근기록 본체는 멀
     notices = None
     NOTICES_ERROR = "%s: %s" % (type(_e).__name__, _e)
 
+try:
+    import mail as my_mail  # noqa: E402  (네이버 메일도 비서가 읽는다, DESIGN §64)
+    MAIL_ERROR = None
+except Exception as _e:
+    my_mail = None
+    MAIL_ERROR = "%s: %s" % (type(_e).__name__, _e)
+
 log = logging.getLogger("MAENG_worklog.server")
 CFG = {}  # main() 에서 채움
 
@@ -2383,7 +2390,22 @@ def api_keeps_delete(conn, query, body):
     return {"ok": True}
 
 
+# ── §64 메일 ─────────────────────────────────────────────────────────
+def api_mail_get(conn, query, body):
+    if my_mail is None:
+        return {"set": False, "error": MAIL_ERROR}
+    return my_mail.status(conn)
+
+
+def api_mail_check(conn, query, body):
+    if my_mail is None:
+        raise ApiError(500, "메일 모듈을 불러오지 못했습니다: %s" % MAIL_ERROR)
+    return {"started": my_mail.check_bg(CFG)}
+
+
 ROUTES = {
+    ("GET", "/api/mail"): api_mail_get,
+    ("POST", "/api/mail/check"): api_mail_check,
     ("GET", "/api/day"): api_day,
     ("GET", "/api/notices"): api_notices,
     ("GET", "/api/notices/detail"): api_notices_detail,
@@ -2724,6 +2746,8 @@ def main(argv=None):
             taskbar_id.start(common.data_dir(CFG))
         except Exception as e:
             log.warning("작업 표시줄 이름표를 켜지 못함(무시): %s", e)
+    if my_mail is not None and CFG.get("mail_poll", True):          # §64 10분마다 새 메일(자격 증명이 없으면 쉰다)
+        my_mail.start(CFG)
     log.info("서버 시작 http://%s:%d  db=%s  engine=%s", host, port,
              common.db_path(CFG), "OK" if engine is not None else ("없음 (%s)" % ENGINE_ERROR))
     try:

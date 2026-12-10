@@ -1519,16 +1519,43 @@
       renderTasks();
     }).catch(fail('받아 적기 불러오기 실패'));
   }
+  // §64 메일 — 설정 화면 한 줄: 연결 상태 · 마지막 확인 · 실패 까닭, '메일 지금 확인'
+  function mailAgo(ts) {
+    if (!ts) return '아직 확인 전';
+    var m = Math.round((Date.now() / 1000 - ts) / 60);
+    return m < 1 ? '방금 확인' : m < 60 ? m + '분 전 확인' : Math.round(m / 60) + '시간 전 확인';
+  }
+  function loadMail() {
+    return api('/api/mail').then(function (r) {
+      state.mail = r;
+      var el = $('pm-mail'), btn = $('pm-mail-check');
+      if (!el) return;
+      if (!r.set) { el.textContent = '메일 연결 안 됨 — Orbit 폴더의 메일_연결.bat'; btn.hidden = true; return; }
+      btn.hidden = false;
+      el.textContent = '메일 · ' + (r.account || '네이버') + ' · ' + (r.busy ? '확인하는 중…' : mailAgo(r.last_check)) +
+        (r.pending ? ' · 남은 ' + r.pending + '통' : '') + (r.last_error ? ' — ' + r.last_error : '');
+      if (r.busy) setTimeout(loadMail, 3000);
+    }).catch(function () {});
+  }
+  function mailCheck() {
+    api('/api/mail/check', {}).then(function () {
+      if ($('pm-mail')) $('pm-mail').textContent = '메일 · 확인하는 중…';
+      setTimeout(function () { loadMail(); loadInbox(); }, 3000);
+    }).catch(fail('메일 확인 실패'));
+  }
   function phInbox(x) {
     var busy = inboxBusy(x);
     var li = h('li', { class: 'ph-row inbox' + (busy ? ' busy' : '') });
     li.appendChild(h('span', { class: 'ph-ib', 'aria-hidden': 'true' }));
-    var b = h('div', { class: 'ph-b' }, [h('div', { class: 'ph-t', text: x.text })]);
+    var mail = x.source === 'mail';                                 // §64.4 메일 카드: 첫 줄 = 메일 n통, 아래 보낸이 — 제목
+    var b = h('div', { class: 'ph-b' }, [h('div', { class: 'ph-t', text: mail ? (x.text.split('\n')[0] || '메일') : x.text })]);
+    if (mail && (x.lines || []).length) b.appendChild(h('ul', { class: 'ib-mail' }, x.lines.map(function (ln) {
+      return h('li', { text: ln }); })));
     if (busy) b.appendChild(h('div', { class: 'ph-m', text: '나누는 중…' }));
     else {
       if (x.status === 'failed') b.appendChild(h('div', { class: 'ph-m soon', text: '나누지 못해 그대로 할 일로 넣었습니다' }));
       if (x.reply) b.appendChild(h('div', { class: 'ib-reply', text: x.reply }));       // §52.3 비서의 말 — 무엇을 고쳤는지 · 묻는 것
-      if (x.reply && /[?？]\s*$/.test(x.reply.trim())) b.appendChild(inboxAnswer(x));   // §57 물었으면 그 자리에서 답한다
+      if (!mail && x.reply && /[?？]\s*$/.test(x.reply.trim())) b.appendChild(inboxAnswer(x));   // §57 물었으면 그 자리에서 답한다(메일 카드는 묻지 않는다)
       b.appendChild(h('ul', { class: 'ib-res' }, (x.result || []).map(function (r) {
         return h('li', null, [h('span', { class: 'k', text: r.label || '' }), h('span', { text: r.title || '' })]);
       })));
@@ -1538,7 +1565,7 @@
         h('button', { class: 'ph-pill', type: 'button', text: '되돌리기', title: '나눈 것을 모두 지우고 글을 입력 칸에 돌려놓습니다', onclick: function () {
           api('/api/inbox/undo', { id: x.id }).then(function (r) {
             var inp = $('todo-input');
-            if (r && r.text && inp && !inp.value.trim()) { inp.value = r.text; growTodoInput(); inp.focus(); }
+            if (!mail && r && r.text && inp && !inp.value.trim()) { inp.value = r.text; growTodoInput(); inp.focus(); }
             loadInbox(); loadTodos(); loadEvents(); loadKeeps();
           }).catch(fail('되돌리기 실패')); } })
       ]));
@@ -1720,7 +1747,8 @@
       var t = e.target.closest ? e.target.closest('[data-act]') : null;
       if (!t) return;
       var act = t.getAttribute('data-act');
-      if (act === 'vocab') $('btn-vocab').click();
+      if (act === 'mail-check') mailCheck();
+      else if (act === 'vocab') $('btn-vocab').click();
       else if (act === 'theme') toggleTheme();
       else if (act === 'logout') $('link-logout').click();
     });
@@ -2766,6 +2794,7 @@
     loadTodos(); loadNight(); loadBudget(); loadSchedule(); loadEvents();
     loadDrawer();
     loadInbox(); loadKeeps();          // §51
+    loadMail();                        // §64
     refreshNotes();
     loadStatus();                      // §53 앱으로 돌아왔을 때 새 판이면 여기서 바로
   }
@@ -3130,6 +3159,7 @@
       loadEvents();
       loadNotes(true);
       loadInbox(); loadKeeps();        // §51
+      loadMail();                      // §64
     });
     loadStatus();
   }
@@ -3699,6 +3729,8 @@
       db.spend.push(ns); out = { id: ns.id };
     } else if (p === '/api/spend/delete') { db.spend = db.spend.filter(function (s) { return s.id !== body.id; }); out = { ok: true }; }
     else if (p === '/api/spend/update') { db.spend.forEach(function (s) { if (s.id === body.id) { if (body.amount !== undefined) s.amount = body.amount; if (body.note !== undefined) s.note = body.note; if (body.category !== undefined) s.category = body.category; } }); out = { ok: true }; }
+    else if (p === '/api/mail') out = { set: true, account: 'example', last_check: Date.now() / 1000 - 240, last_error: '', pending: 0, busy: false };   // §64 목업
+    else if (p === '/api/mail/check') out = { started: true };
     else if (p === '/api/inbox' && body === undefined) {
       out = { items: db.inbox.filter(function (x) { return !x.hidden; }), claude: true };
     } else if (p === '/api/inbox') {
@@ -3912,7 +3944,11 @@
         { id: 4, text: '장비 예약', day: shiftDate(today, -3), done: 0, created_ts: now - 300000, done_ts: null },
         { id: 5, text: '연구실 공구함 정리', day: shiftDate(today, -2), done: 0, area: '연구', someday: 1, created_ts: now - 200000, done_ts: null }
       ],
-      inbox: [],
+      inbox: [{ id: 900, source: 'mail', status: 'done', text: '메일 3통', created_ts: Date.now() / 1000 - 300,   // §64 목업 메일 카드
+        lines: ['연구실 행정 — 12월 장비 구매 품의 마감 안내', '광공학응용 — 기말 대체 과제 공지', '네이버페이 — 결제 완료'],
+        reply: '구매 품의 마감과 기말 대체 과제를 넣었어요. 결제 알림은 건너뛰었어요.',
+        result: [{ act: 'add', ref: 'p900', type: 'deadline', title: '12월 장비 구매 품의 제출', label: '마감 12/16(수)' },
+                 { act: 'add', ref: 't900', type: 'task', title: '광공학응용 기말 대체 과제', label: '할 일' }] }],
       keeps: [
         { id: 51, text: '벡호프 담당자 김민수 과장 010-0000-0000 · EL7041 2개', area: '연구', created_ts: now - 7200 },
         { id: 52, text: '교수님: 그래프 단위는 mm 로 통일', area: '연구', created_ts: now - 90000 }

@@ -152,6 +152,7 @@ def history(conn, iid, now=None, limit=HIST_N):
     """§52.4 최근 하루 동안 적은 글과 그때 한 말(오래된 것부터) — [(글, 한 말)]."""
     now = now or time.time()
     rows = conn.execute("SELECT * FROM inbox WHERE id<>? AND status IN ('done','failed') AND created_ts >= ? "
+                        "AND id NOT IN (SELECT inbox_id FROM inbox_source) "      # §64.4 메일 카드는 사용자가 한 말이 아니다
                         "ORDER BY id DESC LIMIT ?", (iid, now - HIST_SEC, limit)).fetchall()
     return [(r["text"], parse_result(r["result"])[1]) for r in reversed(rows)]
 
@@ -355,14 +356,20 @@ def _claim(conn, iid):
     return cur.rowcount == 1
 
 
-def apply(conn, iid, items, today, reply="", fail_say=""):
+def apply(conn, iid, items, today, reply="", fail_say="", fallback=True):
     """나눈 항목을 제자리에 넣는다(한 번에 커밋). 나눈 것이 없거나 넣다가 실패하면 글 전체를 할 일 하나로.
     웹에서 날짜를 찾아야 하는 plans 행은 [(id, 제목, 항목)] 로 돌려준다 — 부르는 쪽이 커밋 뒤에 찾는다.
-    §63 fail_say: 나눈 것이 없을 때 비서의 말 자리에 적을 까닭(claude 가 왜 못 나눴는지)."""
+    §63 fail_say: 나눈 것이 없을 때 비서의 말 자리에 적을 까닭(claude 가 왜 못 나눴는지).
+    §64 fallback=False(메일): 나눈 것이 없으면 카드 없이 숨기고, 넣다가 실패해도 할 일을 만들지 않는다."""
     if not _claim(conn, iid):
         return []
     row = conn.execute("SELECT * FROM inbox WHERE id=?", (iid,)).fetchone()
     status, result, lookups = "done", [], []
+    if not fallback and not items:
+        conn.execute("UPDATE inbox SET status='done', hidden=1, result=?, updated_ts=? WHERE id=?",
+                     (json.dumps({"items": [], "reply": ""}, ensure_ascii=False), time.time(), iid))
+        conn.commit()
+        return []
     try:
         if not items:
             raise ValueError("나눈 것이 없음")
@@ -374,6 +381,12 @@ def apply(conn, iid, items, today, reply="", fail_say=""):
     except Exception:
         conn.rollback()
         status, lookups, reply = "failed", [], (fail_say if not items else "")
+        if not fallback:
+            conn.execute("UPDATE inbox SET status='failed', result=?, updated_ts=? WHERE id=?",
+                         (json.dumps({"items": [], "reply": "메일에서 찾은 것을 넣다가 멈췄어요."}, ensure_ascii=False),
+                          time.time(), iid))
+            conn.commit()
+            return []
         tid = _add_todo(conn, re.sub(r"\s+", " ", row["text"])[:300], row["day"])
         result = [{"act": "add", "ref": "t%d" % tid, "type": "task", "title": re.sub(r"\s+", " ", row["text"])[:300]}]
     conn.execute("UPDATE inbox SET status=?, result=?, updated_ts=? WHERE id=?",
@@ -635,8 +648,9 @@ def _rescue_stale(conn, now):
     """나누던 중 서버가 꺼져 오래 멈춘 글을 할 일 하나로 살린다(적은 글은 잃지 않는다)."""
     conn.execute("UPDATE inbox SET status='parsing' WHERE status='applying' AND updated_ts < ?", (now - STALE_SEC,))
     conn.commit()
+    mail_ids = set(r[0] for r in conn.execute("SELECT inbox_id FROM inbox_source"))
     for r in conn.execute("SELECT id FROM inbox WHERE status='parsing' AND updated_ts < ?", (now - STALE_SEC,)).fetchall():
-        apply(conn, r["id"], [], common.today_str())
+        apply(conn, r["id"], [], common.today_str(), fallback=r["id"] not in mail_ids)   # §64 메일 카드는 할 일로 바꾸지 않는다
 
 
 TYPE_NAME = {"task": "할 일", "deadline": "마감", "event": "일정", "note": "기억"}
@@ -675,14 +689,23 @@ def recent(conn, now=None):
     now = now or time.time()
     _rescue_stale(conn, now)
     out = []
+    src = dict((r["inbox_id"], r) for r in conn.execute("SELECT * FROM inbox_source"))
     for r in conn.execute("SELECT * FROM inbox WHERE hidden=0 AND (status IN ('parsing','applying') OR updated_ts >= ?) "
                           "ORDER BY id", (now - SHOW_SEC,)).fetchall():
         res, reply = parse_result(r["result"])
         for x in res:
             x.pop("prev", None)
             x["label"] = _label(x)
-        out.append({"id": r["id"], "text": r["text"], "status": "parsing" if r["status"] == "applying" else r["status"],
-                    "result": res, "reply": reply, "created_ts": r["created_ts"]})
+        d = {"id": r["id"], "text": r["text"], "status": "parsing" if r["status"] == "applying" else r["status"],
+             "result": res, "reply": reply, "created_ts": r["created_ts"]}
+        s = src.get(r["id"])
+        if s is not None:                                       # §64.4 메일 카드: 첫 줄 대신 보낸이 · 제목
+            d["source"] = s["kind"]
+            try:
+                d["lines"] = json.loads(s["detail"] or "[]")
+            except ValueError:
+                d["lines"] = []
+        out.append(d)
     return out
 
 

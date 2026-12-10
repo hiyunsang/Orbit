@@ -735,7 +735,7 @@ class StaticLayoutTest(unittest.TestCase):
         """§57 비서가 물으면 그 줄 아래에서 답한다 — 답은 받아 적기로, 물은 줄은 닫는다."""
         self.assertIsNotNone(re.search(r"^##\s*57\.", self.design, re.M), "DESIGN.md 에 §57 이 없다")
         ph = self.js[self.js.index("function phInbox(x)"):self.js.index("function growTodoInput()")]
-        self.assertIn("if (x.reply && /[?？]\\s*$/.test(x.reply.trim())) b.appendChild(inboxAnswer(x));", ph)
+        self.assertIn("if (!mail && x.reply && /[?？]\\s*$/.test(x.reply.trim())) b.appendChild(inboxAnswer(x));", ph)   # §64 메일 카드는 빼고
         ia = self.js[self.js.index("function inboxAnswer(x)"):self.js.index("function growTodoInput()")]
         self.assertIn("api('/api/inbox', { text: v, day: sideDate() })", ia, "답은 받아 적기로 — 비서가 물은 말과 함께 읽는다")
         self.assertIn("api('/api/inbox/dismiss', { id: x.id })", ia, "물은 줄은 닫는다")
