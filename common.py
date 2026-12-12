@@ -320,6 +320,14 @@ CREATE TABLE IF NOT EXISTS mail_state(
     k TEXT PRIMARY KEY,
     v TEXT
 );
+CREATE TABLE IF NOT EXISTS arrivals(
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    day TEXT,
+    created_ts REAL NOT NULL,
+    done_ts REAL,
+    inbox_id INTEGER
+);
 """
 
 

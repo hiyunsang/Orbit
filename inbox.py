@@ -25,7 +25,7 @@ import time
 import common
 import plans
 
-TYPES = ("task", "deadline", "event", "note", "done", "same", "update")
+TYPES = ("task", "deadline", "event", "note", "arrival", "done", "same", "update")
 AREAS = ("연구", "수업", "토플", "행정", "개인")
 CLASSIFY_TIMEOUT = 150
 STALE_SEC = 5 * 60          # 이보다 오래 parsing 이면(서버가 꺼졌다 켜짐 등) 글을 할 일 하나로 살린다
@@ -37,7 +37,7 @@ MAX_TEXT = 4000
 CTX_MAX = 150               # claude 에게 보여 줄 '이미 있는 것' 줄 수
 ASYNC = True                # 테스트에서 False 면 같은 스레드에서 바로 나눈다
 classifier = None           # 테스트 주입: classifier(text, today, ctx_lines) -> {"items": [...]} 또는 None
-_REF_RE = re.compile(r"^[tpk][1-9]\d{0,9}$")
+_REF_RE = re.compile(r"^[tpka][1-9]\d{0,9}$")   # §65 a = 오는 중(택배 · 납품)
 _TIME_RE = re.compile(r"^\d{2}:\d{2}$")
 # claude 가 없을 때만 쓰는 옛 갈림(§28 의 프론트 정규식과 같다): 날짜 낱말이 있으면 일정, 아니면 할 일
 # §63 나눈 것 없이 할 일 하나로 남길 때 비서의 말 자리에 적는 까닭(끝이 마침표 — §57 답 칸이 뜨지 않게)
@@ -143,6 +143,8 @@ def context_lines(conn, today, limit=CTX_MAX):
         if m and m["area"]:
             bits.append(m["area"])
         out.append("%s %s" % (ref, " · ".join(bits)))
+    for a in arrivals(conn, today):                             # §65.2 오는 중 — '왔다' 면 끝냄
+        out.append("a%d %s · 오는 중%s" % (a["id"], a["title"], (" · " + _md(a["day"])) if a["day"] else ""))
     for r in conn.execute("SELECT id, text, area FROM keeps ORDER BY id DESC LIMIT 40"):
         out.append("k%d %s · 기억%s" % (r["id"], r["text"], (" · " + r["area"]) if r["area"] else ""))
     return out[:limit]
@@ -171,10 +173,10 @@ def prompt(text, today, ctx, hist=None, clock=None, target=None):
         "오늘은 %s(%s요일), 지금 %s 이다. 너는 한국 대학원생(기계공학 석사, 연구실에서 장비 설계·발주·실험을 하고 수업과 토플 학원도 다님)의 "
         "개인 비서다. 이 사람은 머릿속에 떠오르는 할 일 · 일정 · 기억할 것을 아래 [글]처럼 아무렇게나 던져 둔다. "
         "그것을 나눠 정리하고 JSON 하나로만 답하라.\n\n%s"
-        "[이미 있는 것] — 아직 안 끝낸 것. 맨 앞이 id (t=할 일, p=날짜 있는 할 일·마감·일정, k=기억). "
+        "[이미 있는 것] — 아직 안 끝낸 것. 맨 앞이 id (t=할 일, p=날짜 있는 할 일·마감·일정, a=오는 중(택배·납품), k=기억). "
         "'n일 지남' 은 그 날짜가 지나도록 안 끝낸 것\n%s\n\n"
         "[최근에 적은 글과 네가 한 말] — 오래된 것부터. 이번 글이 네 질문에 대한 답일 수 있다\n%s\n\n"
-        "[출력] {\"items\": [{\"type\": \"task|deadline|event|note|done|same|update\", \"title\": \"…\", "
+        "[출력] {\"items\": [{\"type\": \"task|deadline|event|note|arrival|done|same|update\", \"title\": \"…\", "
         "\"day\": \"YYYY-MM-DD 또는 null\", \"time\": \"HH:MM 또는 null\", \"repeat\": \"none|weekly\", "
         "\"area\": \"연구|수업|토플|행정|개인\", \"doing\": false, \"someday\": false, \"ref\": \"id 또는 null\", "
         "\"needs_lookup\": false, \"lookup_query\": \"\"}], \"reply\": \"비서로서 하는 말\"}\n\n"
@@ -188,6 +190,8 @@ def prompt(text, today, ctx, hist=None, clock=None, target=None):
         "- event: 수업 · 회의 · 미팅 · 약속 · 시험처럼 그 날 그 시각에 있는 일.\n"
         "- note: 행동이 아니라 기억해 둘 사실 · 정보 · 들은 말 · 아이디어(번호 · 치수 · 모델명 · 가격 · 위치 · 사람 이름과 연락처). "
         "단 '~하라고 하심' 처럼 해야 할 일이 생기면 task 로.\n"
+        "- arrival: 받기로 된 택배 · 납품(오늘 온대 · 발송했대 · 출하됨). 할 일로 만들지 않는다. day = 도착 예정일(모르면 발송일). "
+        "[이미 있는 것] 의 a 줄이 왔다 · 받았다면 그 줄을 done.\n"
         "- done: [이미 있는 것] 중 하나를 끝냈다는 말(했음 · 보냄 · 끝 · 완료 · 주문함 · 넣음). ref 에 그 id. 어느 것인지 확실하지 않으면 "
         "done 으로 하지 않는다. 끝내면서 생긴 다음 일(예: 발주함 → 도착 확인)은 따로 항목으로.\n"
         "- update: [이미 있는 것] 과 같은 일인데 새 정보가 붙은 것 — 날짜 · 기한('내일까진' · '금요일까지'), 시각, '하는 중', "
@@ -411,6 +415,44 @@ def _add_keep(conn, text, area=""):
     return conn.execute("INSERT INTO keeps(text, area, created_ts) VALUES(?,?,?)", (text, area or "", time.time())).lastrowid
 
 
+# ── 오는 중 (arrivals, §65.2) ────────────────────────────────────────
+ARRIVAL_DAYS = 5            # 날짜(도착 예정 · 발송) 뒤 이만큼 지나면 목록에서 내려간다
+ARRIVAL_NODAY = 7           # 날짜가 없으면 넣은 뒤 이만큼
+
+
+def _add_arrival(conn, title, day=None, inbox_id=None):
+    return conn.execute("INSERT INTO arrivals(title, day, created_ts, inbox_id) VALUES(?,?,?,?)",
+                        (str(title)[:100], day if plans.valid_date(day) else None, time.time(), inbox_id)).lastrowid
+
+
+def arrivals(conn, today, now=None):
+    """보이는 오는 중 — 안 끝냈고 기간 안. 날짜순(날짜 없는 것은 맨 뒤)."""
+    now = now or time.time()
+    out = []
+    for r in conn.execute("SELECT * FROM arrivals WHERE done_ts IS NULL ORDER BY COALESCE(day, '9999'), id"):
+        if r["day"]:
+            if _late(r["day"], today) > ARRIVAL_DAYS:
+                continue
+        elif now - r["created_ts"] > ARRIVAL_NODAY * 86400:
+            continue
+        out.append({"id": r["id"], "title": r["title"], "day": r["day"], "created_ts": r["created_ts"]})
+    return out
+
+
+def arrival_add(conn, title, day=None):
+    title = re.sub(r"\s+", " ", str(title or "")).strip()
+    if not title:
+        raise ValueError("빈 글")
+    aid = _add_arrival(conn, title, day)
+    conn.commit()
+    return aid
+
+
+def arrival_done(conn, aid):
+    conn.execute("UPDATE arrivals SET done_ts=? WHERE id=? AND done_ts IS NULL", (time.time(), aid))
+    conn.commit()
+
+
 def current(conn, ref):
     """id 가 가리키는 것 — {type, title, open} 또는 None."""
     k, n = ref[0], int(ref[1:])
@@ -420,6 +462,9 @@ def current(conn, ref):
     if k == "p":
         r = conn.execute("SELECT * FROM plans WHERE id=?", (n,)).fetchone()
         return {"type": r["kind"] or "task", "title": r["title"] or r["text"], "open": not r["done"]} if r else None
+    if k == "a":
+        r = conn.execute("SELECT * FROM arrivals WHERE id=?", (n,)).fetchone()
+        return {"type": "arrival", "title": r["title"], "open": r["done_ts"] is None} if r else None
     r = conn.execute("SELECT * FROM keeps WHERE id=?", (n,)).fetchone()
     return {"type": "note", "title": r["text"], "open": True} if r else None
 
@@ -439,6 +484,9 @@ def _apply_one(conn, iid, day, it, today):
         else:
             prev = _mark_done(conn, it["ref"], today)
             return {"act": "done", "ref": it["ref"], "type": cur["type"], "title": cur["title"], "prev": prev}, None
+    if typ == "arrival":
+        aid = _add_arrival(conn, title, it["day"], iid)
+        return {"act": "add", "ref": "a%d" % aid, "type": "arrival", "title": title[:100], "day": it["day"]}, None
     if typ == "note":
         kid = _add_keep(conn, title, it["area"])
         return {"act": "add", "ref": "k%d" % kid, "type": "note", "title": title}, None
@@ -508,6 +556,15 @@ def _update(conn, it, cur, today):
         if title and title != r["text"]:
             conn.execute("UPDATE todos SET text=? WHERE id=?", (title, n))
             out["title"], out["retitled"] = title, True
+    elif k == "a":
+        r = conn.execute("SELECT * FROM arrivals WHERE id=?", (n,)).fetchone()
+        prev = {"title": r["title"], "day": r["day"]}
+        if it["day"] and it["day"] != r["day"]:
+            conn.execute("UPDATE arrivals SET day=? WHERE id=?", (it["day"], n))
+            out["day"] = it["day"]
+        if title and title != r["title"]:
+            conn.execute("UPDATE arrivals SET title=? WHERE id=?", (title[:100], n))
+            out["title"], out["retitled"] = title[:100], True
     else:
         r = conn.execute("SELECT * FROM keeps WHERE id=?", (n,)).fetchone()
         prev = {"text": r["text"]}
@@ -531,6 +588,9 @@ def _mark_done(conn, ref, today):
         conn.execute("UPDATE todos SET done=1, done_ts=?, day=? WHERE id=?", (now, max(r["day"], today), n))
         conn.execute("DELETE FROM todo_progress WHERE todo_id=?", (n,))
         return prev
+    if k == "a":
+        conn.execute("UPDATE arrivals SET done_ts=? WHERE id=?", (now, n))
+        return {"done": 0}
     r = conn.execute("SELECT * FROM plans WHERE id=?", (n,)).fetchone()
     if (r["repeat"] or "") == "weekly" and r["day"]:
         occ = plans.next_occurrence(r["day"], "weekly", today, r["skip_until"]) or today
@@ -549,6 +609,8 @@ def _delete_ref(conn, ref):
         conn.execute("DELETE FROM todo_due WHERE todo_id=?", (n,))
     elif k == "p":
         conn.execute("DELETE FROM plans WHERE id=?", (n,))
+    elif k == "a":
+        conn.execute("DELETE FROM arrivals WHERE id=?", (n,))
     else:
         conn.execute("DELETE FROM keeps WHERE id=?", (n,))
     drop_meta(conn, ref)
@@ -563,6 +625,8 @@ def _restore(conn, ref, prev):
                      (prev.get("day"), prev.get("sort_order") or 0, n))
         if prev.get("doing_ts"):
             conn.execute("INSERT OR IGNORE INTO todo_progress(todo_id, started_ts) VALUES(?,?)", (n, prev["doing_ts"]))
+    elif k == "a":
+        conn.execute("UPDATE arrivals SET done_ts=NULL WHERE id=?", (n,))
     elif k == "p":
         if "skip_until" in prev:
             conn.execute("UPDATE plans SET skip_until=?, updated_ts=? WHERE id=?", (prev["skip_until"], time.time(), n))
@@ -589,6 +653,8 @@ def _restore_update(conn, ref, prev):
         else:
             conn.execute("DELETE FROM todo_progress WHERE todo_id=?", (n,))
         set_meta(conn, ref, someday=bool(prev.get("someday")))
+    elif k == "a":
+        conn.execute("UPDATE arrivals SET title=?, day=? WHERE id=?", (prev.get("title") or "", prev.get("day"), n))
     elif prev.get("text"):
         conn.execute("UPDATE keeps SET text=? WHERE id=?", (prev["text"], n))
 
@@ -653,7 +719,7 @@ def _rescue_stale(conn, now):
         apply(conn, r["id"], [], common.today_str(), fallback=r["id"] not in mail_ids)   # §64 메일 카드는 할 일로 바꾸지 않는다
 
 
-TYPE_NAME = {"task": "할 일", "deadline": "마감", "event": "일정", "note": "기억"}
+TYPE_NAME = {"task": "할 일", "deadline": "마감", "event": "일정", "note": "기억", "arrival": "오는 중"}
 
 
 def _label(r):

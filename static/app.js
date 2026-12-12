@@ -1480,7 +1480,8 @@
       box.appendChild(h('div', { class: 'ph-gh' }));
       box.appendChild(h('ul', { class: 'ph-grp' }, state[flag] ? [head].concat(rows) : [head]));
     };
-    grp('방금 적은 것', ib.map(phInbox));
+    grp('방금 적은 것', ib.filter(function (x) { return x.source !== 'mail'; }).map(phInbox));
+    mailLine(box, ib.filter(function (x) { return x.source === 'mail'; }));   // §65.1 메일 카드는 한 줄로
     // 묵은 일은 하나씩 묻는다(가장 오래된 것부터). '나중에' 로 둔 것 · 오늘 미룬 것은 묻지 않는다
     var snoozed = staleSnoozed(), today = todayStr();
     var ask = backT.filter(function (a) { return !a[0].someday && snoozed[a[0].id] !== today; })
@@ -1491,6 +1492,8 @@
     grp('오늘', nowT.filter(function (a) { return a[0].doing; }).sort(byDue).map(undRow)
       .concat(foldToefl(lateP, 'now', keyOf).sort(byK).map(liOf), urgent.sort(byDue).map(undRow),
               nowT.filter(function (a) { return !a[0].doing && urgent.indexOf(a) < 0; }).sort(byDue).map(undRow), [phAnki()].filter(Boolean)));
+    var arr = (state.arrivals && state.arrivals.items) || [];
+    grp('오는 중', arr.map(phArrival));                              // §65.2 받을 택배 · 납품 — 체크하지 않아도 된다
     // 다가오는 것: 내일 ~ 이레 안, 날짜순 한 줄씩(날짜를 못 정한 것은 맨 앞)
     var soon = askP.map(function (x) { return { k: keyOf(''), li: phEvt(x) }; });
     ahead.filter(function (x) { return dueDays(x.day) <= 7; }).forEach(function (x) { soon.push({ k: keyOf(x.day), li: phTodo(x, false, true) }); });
@@ -1499,7 +1502,7 @@
     // 쌓아 둔 것(접힘): 묵은 할 일 · '나중에' · 이레 넘게 남은 것
     foldGrp('쌓아 둔 것', backT.map(undRow).concat(ahead.filter(function (x) { return dueDays(x.day) > 7; }).map(function (x) { return phTodo(x, false, true); }), farP.map(phEvt)), 'backOpen');
     var total = open.length + mine.length + ahead.length, nDone = doneT.length + doneP.length;
-    if (!total && !ib.length) box.appendChild(h('div', { class: 'ph-empty', text: '떠오르는 대로 위에 적어 두세요 — 할 일 · 마감 · 일정 · 기억할 것으로 알아서 나눕니다.' }));
+    if (!total && !ib.length && !arr.length) box.appendChild(h('div', { class: 'ph-empty', text: '떠오르는 대로 위에 적어 두세요 — 할 일 · 마감 · 일정 · 기억할 것으로 알아서 나눕니다.' }));
     foldGrp('끝낸 것', doneT.map(function (x) { return phTodo(x, false); }).concat(doneP.map(phEvt)), 'tasksDoneOpen');
     if ($('ph-todos-n')) $('ph-todos-n').textContent = total + '개' + (nDone ? ' · 끝낸 것 ' + nDone : '');
     renderPhoneHero();                                              // 궤도의 안쪽 고리(할 일 진행률)와 아래 한 줄도 따라 바뀐다
@@ -1515,9 +1518,51 @@
       var busy = (r.items || []).filter(inboxBusy).length;
       if (state.inboxPoll) { clearTimeout(state.inboxPoll); state.inboxPoll = null; }
       if (busy) state.inboxPoll = setTimeout(loadInbox, 2500);              // 나누는 동안만 2.5초마다
-      if (busy < before) { loadTodos(); loadEvents(); loadKeeps(); }       // 나눈 것이 제자리에 들어갔다
+      if (busy < before) { loadTodos(); loadEvents(); loadKeeps(); loadArrivals(); }       // 나눈 것이 제자리에 들어갔다
       renderTasks();
     }).catch(fail('받아 적기 불러오기 실패'));
+  }
+  // §65.1 메일 카드 → 한 줄: '메일에서 n개 넣음 · m개 고침 ›'. 펼치면 카드마다 보낸이 — 제목 · 넣은 것 · 되돌리기. 확인 없음(하루 뒤 저절로)
+  function mailLine(box, cards) {
+    if (!cards.length) return;
+    var add = 0, fix = 0, busy = cards.some(inboxBusy);
+    cards.forEach(function (x) { (x.result || []).forEach(function (r) {
+      if (r.act === 'add') add++; else if (r.act === 'update' || r.act === 'done') fix++; }); });
+    var parts = [];
+    if (add) parts.push(add + '개 넣음');
+    if (fix) parts.push(fix + '개 고침');
+    if (busy) parts.push('읽는 중…');
+    if (!parts.length) return;
+    var ic = h('span', { class: 'ph-arr', 'aria-hidden': 'true' });
+    ic.innerHTML = ENVELOPE;
+    var head = h('li', { class: 'ph-row chev mailsum' + (state.mailOpen ? ' up' : ''), onclick: function () { state.mailOpen = !state.mailOpen; renderTasks(); } },
+      [ic, h('span', { class: 'ph-t', text: '메일에서 ' + parts.join(' · ') })]);
+    box.appendChild(h('ul', { class: 'ph-grp mailsum-grp' }, state.mailOpen ? [head].concat(cards.slice().reverse().map(phInbox)) : [head]));
+  }
+  // §65.2 오는 중 — 트럭 표시 + 오른쪽 날짜. 누르면 '받았어요'(하지 않아도 날이 지나면 저절로 내려간다)
+  var ENVELOPE = '<svg viewBox="0 0 18 14" width="17" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="1" y="1.5" width="16" height="11" rx="1"/><path d="M1.5 2.2L9 8l7.5-5.8"/></svg>';
+  var TRUCK = '<svg viewBox="0 0 18 14" width="17" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M1 2.5h9.5v7.5H1zM10.5 5h3.6l2.4 2.6V10h-6z"/><circle cx="4.5" cy="11" r="1.6" fill="var(--pg)"/><circle cx="13.5" cy="11" r="1.6" fill="var(--pg)"/></svg>';
+  function arrTag(day) {
+    if (!day) return '';
+    var n = dueDays(day);
+    return n === 0 ? '오늘' : n === 1 ? '내일' : mdStr(day) + ' ' + WEEK[parseDate(day).getDay()];
+  }
+  function phArrival(x) {
+    var key = 'a' + x.id, open = state.phOpen === key;
+    var toggle = function () { state.phOpen = open ? null : key; renderTasks(); };
+    var ic = h('span', { class: 'ph-arr', 'aria-hidden': 'true' });
+    ic.innerHTML = TRUCK;
+    var b = h('div', { class: 'ph-b', onclick: toggle }, [h('div', { class: 'ph-t', text: x.title })]);
+    if (open) b.appendChild(h('div', { class: 'ph-pills' }, [h('button', { class: 'ph-pill', type: 'button', text: '받았어요', onclick: function (e) {
+      e.stopPropagation();
+      api('/api/arrivals/done', { id: x.id }).then(loadArrivals).catch(fail('받음 표시 실패')); } })]));
+    var li = h('li', { class: 'ph-row arr' + (open ? ' open' : ''), 'data-k': key }, [ic, b]);
+    var tag = arrTag(x.day);
+    if (tag) li.appendChild(h('span', { class: 'ph-tag', text: tag, onclick: toggle }));
+    return li;
+  }
+  function loadArrivals() {
+    return api('/api/arrivals').then(function (r) { state.arrivals = r; renderTasks(); }).catch(function () {});
   }
   // §64 메일 — 설정 화면 한 줄: 연결 상태 · 마지막 확인 · 실패 까닭, '메일 지금 확인'
   function mailAgo(ts) {
@@ -1560,13 +1605,13 @@
         return h('li', null, [h('span', { class: 'k', text: r.label || '' }), h('span', { text: r.title || '' })]);
       })));
       b.appendChild(h('div', { class: 'ph-pills' }, [
-        h('button', { class: 'ph-pill', type: 'button', text: '확인', onclick: function () {
+        mail ? null : h('button', { class: 'ph-pill', type: 'button', text: '확인', onclick: function () {   // §65.1 메일 카드는 확인 없이 하루 뒤 저절로
           api('/api/inbox/dismiss', { id: x.id }).then(loadInbox).catch(fail('닫기 실패')); } }),
         h('button', { class: 'ph-pill', type: 'button', text: '되돌리기', title: '나눈 것을 모두 지우고 글을 입력 칸에 돌려놓습니다', onclick: function () {
           api('/api/inbox/undo', { id: x.id }).then(function (r) {
             var inp = $('todo-input');
             if (!mail && r && r.text && inp && !inp.value.trim()) { inp.value = r.text; growTodoInput(); inp.focus(); }
-            loadInbox(); loadTodos(); loadEvents(); loadKeeps();
+            loadInbox(); loadTodos(); loadEvents(); loadKeeps(); loadArrivals();
           }).catch(fail('되돌리기 실패')); } })
       ]));
     }
@@ -2795,6 +2840,7 @@
     loadDrawer();
     loadInbox(); loadKeeps();          // §51
     loadMail();                        // §64
+    loadArrivals();                    // §65.2
     refreshNotes();
     loadStatus();                      // §53 앱으로 돌아왔을 때 새 판이면 여기서 바로
   }
@@ -3160,6 +3206,7 @@
       loadNotes(true);
       loadInbox(); loadKeeps();        // §51
       loadMail();                      // §64
+      loadArrivals();                  // §65.2
     });
     loadStatus();
   }
@@ -3729,6 +3776,8 @@
       db.spend.push(ns); out = { id: ns.id };
     } else if (p === '/api/spend/delete') { db.spend = db.spend.filter(function (s) { return s.id !== body.id; }); out = { ok: true }; }
     else if (p === '/api/spend/update') { db.spend.forEach(function (s) { if (s.id === body.id) { if (body.amount !== undefined) s.amount = body.amount; if (body.note !== undefined) s.note = body.note; if (body.category !== undefined) s.category = body.category; } }); out = { ok: true }; }
+    else if (p === '/api/arrivals' && body === undefined) out = { items: db.arrivals.filter(function (x) { return !x.done; }) };   // §65 목업
+    else if (p === '/api/arrivals/done') { db.arrivals.forEach(function (x) { if (x.id === body.id) x.done = 1; }); out = { ok: true }; }
     else if (p === '/api/mail') out = { set: true, account: 'example', last_check: Date.now() / 1000 - 240, last_error: '', pending: 0, busy: false };   // §64 목업
     else if (p === '/api/mail/check') out = { started: true };
     else if (p === '/api/inbox' && body === undefined) {
@@ -3944,7 +3993,12 @@
         { id: 4, text: '장비 예약', day: shiftDate(today, -3), done: 0, created_ts: now - 300000, done_ts: null },
         { id: 5, text: '연구실 공구함 정리', day: shiftDate(today, -2), done: 0, area: '연구', someday: 1, created_ts: now - 200000, done_ts: null }
       ],
-      inbox: [{ id: 900, source: 'mail', status: 'done', text: '메일 3통', created_ts: Date.now() / 1000 - 300,   // §64 목업 메일 카드
+      arrivals: [{ id: 1, title: '스톤차일드 — EtherCAT 짧은 케이블 3개 · DIN Rail 1개', day: todayStr() },
+                 { id: 2, title: '운영상사 3품목 (로젠택배)', day: null }],
+      inbox: [{ id: 901, source: 'mail', status: 'done', text: '메일 1통', created_ts: Date.now() / 1000 - 900,
+        lines: ['스톤차일드 — 발주품 발송 안내'], reply: '케이블 · DIN Rail 을 오는 중에 넣었어요.',
+        result: [{ act: 'add', ref: 'a1', type: 'arrival', title: '스톤차일드 — EtherCAT 짧은 케이블 3개 · DIN Rail 1개', label: '오는 중' }] },
+        { id: 900, source: 'mail', status: 'done', text: '메일 3통', created_ts: Date.now() / 1000 - 300,   // §64 목업 메일 카드
         lines: ['연구실 행정 — 12월 장비 구매 품의 마감 안내', '광공학응용 — 기말 대체 과제 공지', '네이버페이 — 결제 완료'],
         reply: '구매 품의 마감과 기말 대체 과제를 넣었어요. 결제 알림은 건너뛰었어요.',
         result: [{ act: 'add', ref: 'p900', type: 'deadline', title: '12월 장비 구매 품의 제출', label: '마감 12/16(수)' },

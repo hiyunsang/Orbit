@@ -147,3 +147,62 @@ class NoToolsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArrivalTest(unittest.TestCase):
+    """§65.2 오는 중 — 할 일이 아니고, 끝냄 · 되돌리기 · 기간이 지나면 내려감."""
+    def setUp(self):
+        self.conn = common.connect(path=":memory:")
+        mail.fetcher = lambda conn: 0
+
+    def tearDown(self):
+        mail.fetcher = None
+        mail.classifier = None
+        self.conn.close()
+
+    def test_mail_arrival_is_not_a_todo_and_closes_on_delivery(self):
+        _put(self.conn, 1, "발송 안내", "12/14 택배 발송합니다")
+        mail.classifier = lambda t: json.dumps({"items": [{"type": "arrival", "title": "스톤차일드 — 케이블 3개", "day": "2026-12-14"}],
+                                                "reply": "오는 중에 넣었어요."}, ensure_ascii=False)
+        mail.run_once(conn=self.conn)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM todos").fetchone()[0], 0)
+        a = inbox.arrivals(self.conn, "2026-12-12")
+        self.assertEqual([x["title"] for x in a], ["스톤차일드 — 케이블 3개"])
+        ctx = inbox.context_lines(self.conn, "2026-12-12")
+        self.assertTrue(any(l.startswith("a%d " % a[0]["id"]) and "오는 중" in l for l in ctx))
+        # 배송 완료 메일 → 그 줄 끝냄
+        _put(self.conn, 2, "배송 완료")
+        ref = "a%d" % a[0]["id"]
+        mail.classifier = lambda t: json.dumps({"items": [{"type": "done", "ref": ref}], "reply": "받으셨네요."})
+        mail.run_once(conn=self.conn)
+        self.assertEqual(inbox.arrivals(self.conn, "2026-12-12"), [])
+        # 되돌리기 하면 다시 오는 중
+        iid = self.conn.execute("SELECT MAX(id) FROM inbox").fetchone()[0]
+        inbox.undo(self.conn, iid)
+        self.assertEqual(len(inbox.arrivals(self.conn, "2026-12-12")), 1)
+
+    def test_arrivals_drop_after_window(self):
+        a1 = inbox.arrival_add(self.conn, "A", "2026-12-10")
+        inbox.arrival_add(self.conn, "B", None)
+        self.assertEqual(len(inbox.arrivals(self.conn, "2026-12-15")), 2)          # 날짜 뒤 5일까지
+        self.assertEqual([x["title"] for x in inbox.arrivals(self.conn, "2026-12-16")], ["B"])
+        self.assertEqual(inbox.arrivals(self.conn, "2026-12-16", now=time.time() + 8 * 86400), [])   # 날짜 없으면 넣은 뒤 7일
+        inbox.arrival_done(self.conn, a1)
+        self.assertEqual([x["title"] for x in inbox.arrivals(self.conn, "2026-12-11")], ["B"])
+
+    def test_user_text_can_close_arrival(self):
+        aid = inbox.arrival_add(self.conn, "운영상사 3품목", "2026-12-11")
+        inbox.ASYNC = False
+        inbox.classifier = lambda text, today, ctx, hist: {"items": [{"type": "done", "ref": "a%d" % aid}], "reply": "받음 처리했어요."}
+        try:
+            inbox.add(self.conn, "운영상사 택배 왔다", "2026-12-12")
+        finally:
+            inbox.ASYNC, inbox.classifier = True, None
+        self.assertEqual(inbox.arrivals(self.conn, "2026-12-12"), [])
+
+    def test_prompt_rules_65(self):
+        _put(self.conn, 3, "x")
+        rows = self.conn.execute("SELECT * FROM mail_seen").fetchall()
+        p = mail.prompt(rows, "2026-12-12", [])
+        for word in ("arrival", "기한이 있어도 넣지 않는다", "증권", "할 일로 만들지 않는다", "지난 사실은 넣지 않는다"):
+            self.assertIn(word, p)

@@ -805,7 +805,7 @@ class StaticLayoutTest(unittest.TestCase):
         ph = self.js[self.js.index("function renderTasksPhone()"):self.js.index("// ------------------------------------------------------------ §51 받아 적기")]
         self.assertIn(".sort(byDue)", ph, "묶음 안에서 기한 가까운 것이 먼저")
         self.assertIn("meta[1] === 'doing' || meta[3]", self.js, "기한 색을 쓰는 줄도 하는 중 표시는 남는다")
-        self.assertIn('TYPES = ("task", "deadline", "event", "note", "done", "same", "update")', self.inbox)
+        self.assertIn('TYPES = ("task", "deadline", "event", "note", "arrival", "done", "same", "update")', self.inbox)   # §65 arrival
         self.assertIn("SHOW_SEC = 24 * 3600", self.inbox)
 
     def test_drawer_drag_54(self):

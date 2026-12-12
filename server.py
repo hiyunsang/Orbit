@@ -2390,6 +2390,26 @@ def api_keeps_delete(conn, query, body):
     return {"ok": True}
 
 
+# ── §65.2 오는 중 (택배 · 납품) ─────────────────────────────────────
+def api_arrivals_get(conn, query, body):
+    _need_inbox()
+    return {"items": my_inbox.arrivals(conn, common.today_str(CFG))}
+
+
+def api_arrivals_add(conn, query, body):
+    _need_inbox()
+    try:
+        return {"id": my_inbox.arrival_add(conn, body.get("title"), body.get("day"))}
+    except ValueError:
+        raise ApiError(400, "글이 비어 있습니다")
+
+
+def api_arrivals_done(conn, query, body):
+    _need_inbox()
+    my_inbox.arrival_done(conn, _int(body, "id"))
+    return {"ok": True}
+
+
 # ── §64 메일 ─────────────────────────────────────────────────────────
 def api_mail_get(conn, query, body):
     if my_mail is None:
@@ -2404,6 +2424,9 @@ def api_mail_check(conn, query, body):
 
 
 ROUTES = {
+    ("GET", "/api/arrivals"): api_arrivals_get,
+    ("POST", "/api/arrivals"): api_arrivals_add,
+    ("POST", "/api/arrivals/done"): api_arrivals_done,
     ("GET", "/api/mail"): api_mail_get,
     ("POST", "/api/mail/check"): api_mail_check,
     ("GET", "/api/day"): api_day,
